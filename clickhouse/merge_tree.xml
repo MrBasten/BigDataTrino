@@ -1,0 +1,6 @@
+<clickhouse>
+    <!-- Trino CTAS exposes the JDBC columns as Nullable, including sorting keys. -->
+    <merge_tree>
+        <allow_nullable_key>1</allow_nullable_key>
+    </merge_tree>
+</clickhouse>

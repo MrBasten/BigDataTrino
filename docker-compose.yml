@@ -1,0 +1,94 @@
+name: bigdatatrino
+
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: trino_lab
+      POSTGRES_USER: lab
+      POSTGRES_PASSWORD: lab
+    volumes:
+      - postgres_data:/var/lib/postgresql
+      - ./исходные данные:/source-data:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          PGPASSWORD=$$POSTGRES_PASSWORD psql -X -w -h 127.0.0.1
+          -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -Atqc
+          "SELECT 1" | grep -qx 1
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  pg-source:
+    image: postgres:18
+    environment:
+      PGHOST: postgres
+      PGDATABASE: trino_lab
+      PGUSER: lab
+      PGPASSWORD: lab
+    volumes:
+      - ./postgres:/load:ro
+    command: ["psql", "-X", "-f", "/load/00_init.sql"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  clickhouse:
+    image: clickhouse:26.8
+    environment:
+      CLICKHOUSE_DB: staging
+      CLICKHOUSE_USER: lab
+      CLICKHOUSE_PASSWORD: lab
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+      - ./clickhouse:/checks:ro
+      - ./clickhouse/merge_tree.xml:/etc/clickhouse-server/config.d/merge_tree.xml:ro
+    ports:
+      - "127.0.0.1:${CLICKHOUSE_PORT:-8124}:8123"
+    healthcheck:
+      test: ["CMD", "clickhouse-client", "--host", "clickhouse", "--user", "lab", "--password", "lab", "--database", "staging", "--query", "SELECT 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  source:
+    image: python:3.12-slim
+    command: ["python", "-u", "/app/load.py"]
+    volumes:
+      - ./source:/app:ro
+      - ./исходные данные:/source-data:ro
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+
+  trino:
+    image: trinodb/trino:476
+    volumes:
+      - ./trino/catalog:/etc/trino/catalog:ro
+      - ./trino/config.properties:/etc/trino/config.properties:ro
+      - ./trino/jvm.config:/etc/trino/jvm.config:ro
+      - ./sql:/etl:ro
+    ports:
+      - "127.0.0.1:${TRINO_PORT:-8084}:8080"
+    depends_on:
+      pg-source:
+        condition: service_completed_successfully
+      source:
+        condition: service_completed_successfully
+
+  etl:
+    image: trinodb/trino:476
+    entrypoint: ["/bin/bash", "/etl/run.sh"]
+    volumes:
+      - ./sql:/etl:ro
+      - ./clickhouse:/checks:ro
+    depends_on:
+      trino:
+        condition: service_started
+
+volumes:
+  postgres_data:
+  clickhouse_data:

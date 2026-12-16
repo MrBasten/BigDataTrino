@@ -1,6 +1,71 @@
 # BigDataTrino
 Анализ больших данных - лабораторная работа №4 - ETL реализованный с помощью Trino
 
+[Отчёт о выполненной работе](REPORT.md)
+
+## Запуск для проверки
+
+```sh
+docker-compose up
+```
+
+PostgreSQL и ClickHouse загружают по пять CSV. Trino автоматически объединяет оба каталога, записывает в ClickHouse звезду и рассчитывает шесть отчётов. По завершении в журнале появится `ETL complete`. Загрузчики `pg-source`, `source` и задание `etl` завершатся с кодом `0`, а Trino и обе базы останутся доступны.
+
+Откройте [ClickHouse Play](http://localhost:8124/play?user=lab&database=reports) и введите пароль `lab`. В [интерфейсе Trino](http://localhost:8084) можно посмотреть выполненные запросы, войдя под именем `lab`.
+
+```sql
+SHOW TABLES FROM reports;
+SELECT * FROM mart.fact_sale ORDER BY source_file, source_id LIMIT 10;
+SELECT position, source_file, product_id, product, units_sold
+FROM reports.product_sales WHERE section = 'top_by_units' ORDER BY position;
+SELECT * FROM reports.customer_sales WHERE section = 'top_by_spend' ORDER BY position;
+SELECT * FROM reports.time_sales ORDER BY section, sale_year, sale_month;
+SELECT * FROM reports.store_sales WHERE section = 'top_by_revenue' ORDER BY position;
+SELECT * FROM reports.supplier_sales WHERE section = 'top_by_revenue' ORDER BY position;
+SELECT * FROM reports.product_quality WHERE section = 'rating_sales_correlation';
+```
+
+Контрольный итог — **10 000 продаж**, **54 623 единицы** и **2 529 852,12** общей выручки.
+
+## Как устроен ETL
+
+1. Текст задания и исходный рисунок задают разный порядок источников. Реализация следует тексту. ClickHouse получает файлы с номерами `0–4`, где `0` соответствует `MOCK_DATA.csv`. PostgreSQL получает файлы `5–9`. В каждой `staging.mock_data` по 5 000 строк.
+2. [SQL Trino](sql/10_star.sql) соединяет источники через `UNION ALL`. Номер файла и локальный идентификатор образуют уникальный ключ. Trino формирует одну строку факта на продажу и шесть измерений.
+3. [SQL-запросы отчётов](sql/reports) читают полученную звезду. Скрипт [запуска](sql/run.sh) восстанавливает исходные строки, сверяет все поля в обоих направлениях и проверяет шесть отчётов до публикации. У каждого запуска собственные рабочие базы. Готовые таблицы по одной заменяют предыдущие версии в `mart` и `reports` ClickHouse.
+
+```mermaid
+flowchart TB
+    A["CSV 0–4"] --> CH["ClickHouse · staging.mock_data"]
+    B["CSV 5–9"] --> PG["PostgreSQL · staging.mock_data"]
+    CH --> T["Trino · UNION ALL"]
+    PG --> T
+    T --> S["ClickHouse · звезда mart"]
+    S --> Q["Trino · 6 SQL-запросов"]
+    Q --> R["ClickHouse · 6 таблиц reports"]
+```
+
+Одна строка `fact_sale` — одна продажа из файла. Ключ факта — `(source_file, source_id)`. Дата связывает его с календарём, пара из номера файла и локального идентификатора — с покупателем, продавцом и товаром, а электронная почта — с магазином и поставщиком. Таблицы `MergeTree` отсортированы по этим ключам, а отчёты — по разделу `section`. [Сверка звезды](sql/verify_star.sql) проверяет логические связи на данных.
+
+Разделы отчётов обозначены полем `section`. В источнике 10 000 товарных записей и всего три разных названия. Поэтому в рейтингах и топах товар идентифицируют по паре `(source_file, product_id)`. Значение рейтинга и число отзывов даны в карточке товара. По максимальному и минимальному рейтингу выводятся все совпадения. Корреляция считается по рейтингу товара и числу проданных единиц. Временной отчёт содержит 12 месяцев 2021 года. У первого месяца и годовой строки нет предыдущего периода для сравнения.
+
+### Повторная загрузка и сверка
+
+```sh
+docker-compose run --rm etl
+docker-compose exec -T trino trino --user lab --file /etl/verify_star.sql
+docker-compose exec -T clickhouse clickhouse-client --user lab --password lab --database reports --queries-file /checks/verify.sql
+```
+
+Для изучения исходных идентификаторов и сумм по каждому файлу выполните:
+
+```sh
+docker-compose exec -T trino trino --user lab --file /etl/analyze_sources.sql
+```
+
+Команда `docker compose up` подходит для современного плагина Compose. Для остановки с сохранением данных выполните `docker-compose stop`.
+
+## Исходное задание
+
 Одним из самых популярных фреймворков для анализа данных Big Data является Trino. Trino позволяет с помощью SQL анализировать большие объёмы данных.
 
 Что необходимо сделать?
@@ -39,7 +104,7 @@
  - Корреляция между рейтингом и объемом продаж.
  - Продукты с наибольшим количеством отзывов.
 
-![Лабораторная работа №4](https://github.com/user-attachments/assets/8cde5065-780b-46c3-867f-5d4332b42e28)
+![Исходное задание. Два источника, звезда и шесть отчётов в ClickHouse](docs/assignment.png)
 
 
 Алгоритм:
